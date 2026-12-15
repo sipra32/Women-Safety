@@ -117,6 +117,16 @@ const CURATED_LOCATIONS = [
     lng: 84.7941,
     keywords: ['berhampur', 'brahmapur', 'ganjam', 'odisha'],
   },
+  {
+    label: 'Koraput, Odisha, India',
+    shortLabel: 'Koraput, Odisha',
+    city: 'Koraput',
+    state: 'Odisha',
+    country: 'India',
+    lat: 18.8135,
+    lng: 82.7123,
+    keywords: ['koraput', 'jeypore', 'sunabeda', 'semiliguda', 'odisha', '764020', '764021'],
+  },
 
   // North India
   {
@@ -689,11 +699,75 @@ function mapPhotonResult(feature) {
     city,
     state,
     country: p.country || 'India',
+    countryCode: (p.countrycode || '').toUpperCase(),
     postcode: p.postcode || '',
     lat: Number(lat.toFixed(6)),
     lng: Number(lng.toFixed(6)),
     source: 'photon-osm',
   };
+}
+
+function mapArcGisCandidate(item) {
+  const lat = Number(item?.location?.y);
+  const lng = Number(item?.location?.x);
+  if (!isValidCoords(lat, lng)) return null;
+  const attrs = item.attributes || {};
+  const matchName = cleanAdminName(attrs.Match_addr || item.address || '');
+  const placeAddr = cleanAdminName(attrs.Place_addr || '');
+  const city = cleanAdminName(attrs.City || attrs.Subregion || matchName || 'India') || 'India';
+  const state = cleanAdminName(attrs.Region || '');
+  const postcode = String(attrs.Postal || '').trim();
+  const fullParts = [matchName, placeAddr, 'India'].filter(Boolean);
+  const shortParts = [];
+  for (const part of [matchName, city, state, postcode]) {
+    if (part && !shortParts.some((x) => x.toLowerCase() === part.toLowerCase())) {
+      shortParts.push(part);
+    }
+  }
+  return {
+    label: [...new Set(fullParts)].join(', ') || matchName,
+    shortLabel: shortParts.slice(0, 4).join(', '),
+    city,
+    state,
+    country: 'India',
+    postcode,
+    lat: Number(lat.toFixed(6)),
+    lng: Number(lng.toFixed(6)),
+    source: 'arcgis-india',
+    _score: Number(item.score || 0),
+    _isPoi: attrs.Addr_type === 'POI',
+  };
+}
+
+async function searchViaArcGis(q) {
+  try {
+    const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(
+      q
+    )}&countryCode=IND&maxLocations=6&outFields=Match_addr,Place_addr,City,Subregion,Region,Postal,Type,Addr_type,Country&f=json`;
+    const res = await fetchWithTimeout(url, {}, 3800);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+    return candidates
+      .filter((c) => Number(c.score || 0) >= 68)
+      .map(mapArcGisCandidate)
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function searchViaNominatim(q, indiaOnly = true) {
+  try {
+    const countryParam = indiaOnly ? '&countrycodes=in' : '';
+    const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&namedetails=1${countryParam}&dedupe=1&limit=8&q=${encodeURIComponent(q)}`;
+    const res = await fetchWithTimeout(url, { headers: NOMINATIM_HEADERS }, 4000);
+    if (!res.ok) return [];
+    const json = await res.json();
+    return Array.isArray(json) ? json.map(mapNominatimResult).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function searchLocations(query) {
@@ -718,59 +792,83 @@ export async function searchLocations(query) {
     source: 'directory',
   }));
 
-  let liveMatches = [];
-  try {
-    // Prioritize locations across India so PIN codes, sectors, towns, and landmarks resolve accurately nationwide
-    const inUrl = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&namedetails=1&countrycodes=in&dedupe=1&limit=8&q=${encodeURIComponent(q)}`;
-    const res = await fetchWithTimeout(inUrl, { headers: NOMINATIM_HEADERS }, 4200);
-    if (res.ok) {
-      const json = await res.json();
-      if (Array.isArray(json)) {
-        liveMatches = json.map(mapNominatimResult).filter(Boolean);
-      }
-    }
+  // Run Nominatim (admin/streets/PIN) + ArcGIS (colleges/landmarks/POIs across India) in parallel
+  const [nominatimIn, arcgisMatches] = await Promise.all([
+    searchViaNominatim(q, true),
+    searchViaArcGis(q),
+  ]);
 
-    if (liveMatches.length === 0) {
-      const globalUrl = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&namedetails=1&dedupe=1&limit=6&q=${encodeURIComponent(q)}`;
-      const gRes = await fetchWithTimeout(globalUrl, { headers: NOMINATIM_HEADERS }, 3800);
-      if (gRes.ok) {
-        const gJson = await gRes.json();
-        if (Array.isArray(gJson)) {
-          liveMatches = gJson.map(mapNominatimResult).filter(Boolean);
-        }
-      }
-    }
-  } catch {
-    // Fall through to Photon / local directory
+  let liveMatches = [];
+  const highConfArcGisPoi = arcgisMatches.filter((a) => a._isPoi && a._score >= 82);
+
+  if (highConfArcGisPoi.length > 0 && nominatimIn.length === 0) {
+    liveMatches = [...arcgisMatches];
+  } else if (nominatimIn.length > 0 && highConfArcGisPoi.length > 0) {
+    liveMatches = [...highConfArcGisPoi, ...nominatimIn, ...arcgisMatches];
+  } else if (nominatimIn.length > 0) {
+    liveMatches = [...nominatimIn, ...arcgisMatches];
+  } else if (arcgisMatches.length > 0) {
+    liveMatches = [...arcgisMatches];
   }
 
-  // Secondary live fallback via Photon OSM geocoder when Nominatim is unreachable or empty
+  // Secondary live fallback: India-restricted Photon OSM geocoder (prevents returning wrong-country matches like Bangladesh/Netherlands)
   if (liveMatches.length === 0) {
     try {
       const pRes = await fetchWithTimeout(
-        `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=22.5&lon=79&limit=6`,
+        `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=22.5&lon=79&limit=8`,
         { headers: NOMINATIM_HEADERS },
         3500
       );
       if (pRes.ok) {
         const pJson = await pRes.json();
         const features = Array.isArray(pJson?.features) ? pJson.features : [];
-        liveMatches = features.map(mapPhotonResult).filter(Boolean);
+        const queryTokens = lower.split(/\s+/).filter((t) => t.length >= 3);
+        const indiaOnly = features
+          .map(mapPhotonResult)
+          .filter((item) => item && item.countryCode === 'IN')
+          .filter((item) => {
+            if (queryTokens.length === 0) return true;
+            const hay = `${item.label} ${item.city} ${item.state}`.toLowerCase();
+            return queryTokens.some((tok) => hay.includes(tok));
+          });
+        liveMatches = indiaOnly;
       }
     } catch {
-      // Fallback to local curated directory
+      // Fallback gracefully below
     }
   }
 
-  const combined = [...liveMatches];
-  for (const local of localMatches) {
-    const tooClose = combined.some(
-      (item) => haversineKm(item.lat, item.lng, local.lat, local.lng) < 0.8
-    );
-    if (!tooClose) {
-      combined.push(local);
+  // Progressive city/town token fallback (e.g. an unmapped college inside a valid Indian town like "Koraput")
+  if (liveMatches.length === 0 && q.includes(' ')) {
+    const tokens = q.split(/\s+/).filter(Boolean);
+    if (tokens.length >= 2) {
+      const areaTail = tokens.slice(-1).join(' ');
+      const [tailNom, tailArc] = await Promise.all([
+        searchViaNominatim(areaTail, true),
+        searchViaArcGis(areaTail),
+      ]);
+      liveMatches = [...tailNom, ...tailArc];
     }
   }
+
+  // Global Nominatim fallback only if India queries returned nothing at all
+  if (liveMatches.length === 0 && localMatches.length === 0) {
+    liveMatches = await searchViaNominatim(q, false);
+  }
+
+  const combined = [];
+  const pushUnique = (item) => {
+    const { _score, _isPoi, countryCode, ...clean } = item;
+    const dup = combined.some(
+      (existing) =>
+        existing.shortLabel.toLowerCase() === clean.shortLabel.toLowerCase() ||
+        haversineKm(existing.lat, existing.lng, clean.lat, clean.lng) < 0.4
+    );
+    if (!dup) combined.push(clean);
+  };
+
+  for (const item of liveMatches) pushUnique(item);
+  for (const local of localMatches) pushUnique(local);
 
   return combined.slice(0, 8);
 }
@@ -821,6 +919,36 @@ export async function reverseGeocode(lat, lng) {
         if (mapped) {
           return { ...mapped, lat: numLat, lng: numLng };
         }
+      }
+    }
+  } catch {
+    // Try ArcGIS reverse fallback next
+  }
+
+  try {
+    const aRes = await fetchWithTimeout(
+      `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?location=${numLng},${numLat}&f=json`,
+      {},
+      3500
+    );
+    if (aRes.ok) {
+      const aJson = await aRes.json();
+      const addr = aJson?.address;
+      if (addr && (addr.Match_addr || addr.City || addr.District)) {
+        const city = cleanAdminName(addr.City || addr.Subregion || addr.District || 'India');
+        const state = cleanAdminName(addr.Region || '');
+        const label = addr.LongLabel || addr.Match_addr || `${city}, ${state}`;
+        const shortParts = [addr.Address || addr.Neighborhood || addr.District, city, state, addr.Postal].filter(Boolean);
+        return {
+          lat: numLat,
+          lng: numLng,
+          label,
+          shortLabel: [...new Set(shortParts)].slice(0, 4).join(', '),
+          city,
+          state,
+          postcode: addr.Postal || '',
+          source: 'arcgis-india',
+        };
       }
     }
   } catch {
@@ -875,6 +1003,49 @@ function normalizePhoneByAmenity(amenity, tags = {}) {
   );
 }
 
+function isNonHumanFacility(name = '') {
+  return /\b(veterinary|vet\b|animal|cattle|pet\s+hospital)\b/i.test(String(name));
+}
+
+async function discoverViaArcGis(lat, lng, cityHint, stateHint) {
+  try {
+    const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?category=${encodeURIComponent(
+      'Police Station,Hospital'
+    )}&location=${lng},${lat}&maxLocations=8&outFields=PlaceName,Place_addr,City,Region,Type,Phone&f=json`;
+    const res = await fetchWithTimeout(url, {}, 3800);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+    const items = [];
+    for (const c of candidates) {
+      const fLat = Number(c?.location?.y);
+      const fLng = Number(c?.location?.x);
+      if (!isValidCoords(fLat, fLng)) continue;
+      const dist = haversineKm(lat, lng, fLat, fLng);
+      if (dist === null || dist > 30) continue;
+      const attrs = c.attributes || {};
+      const name = attrs.PlaceName || c.address || '';
+      if (!name || isNonHumanFacility(name)) continue;
+      const isPolice = String(attrs.Type || '').toLowerCase().includes('police');
+      items.push({
+        externalId: `arc_${fLat.toFixed(4)}_${fLng.toFixed(4)}`,
+        name,
+        type: isPolice ? 'police_desk' : 'hospital',
+        address: attrs.Place_addr || `${cityHint}, ${stateHint}`.replace(/^,\s*|,\s*$/g, ''),
+        city: cleanAdminName(attrs.City || cityHint),
+        lat: Number(fLat.toFixed(6)),
+        lng: Number(fLng.toFixed(6)),
+        radiusM: isPolice ? 450 : 400,
+        phone: attrs.Phone || (isPolice ? '112 / 1091' : '108 / 112'),
+        hours: '24x7',
+      });
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
 async function discoverViaPhoton(lat, lng, cityHint, stateHint) {
   const d = 0.2; // ~22 km box
   const bbox = `${lng - d},${lat - d},${lng + d},${lat + d}`;
@@ -906,6 +1077,7 @@ async function discoverViaPhoton(lat, lng, cityHint, stateHint) {
 
     const amenity = p.osm_value || (polFeatures.includes(f) ? 'police' : 'hospital');
     const name = p.name || (amenity === 'police' ? `${p.district || p.locality || cityHint} Police Station` : `${p.district || cityHint} Hospital`);
+    if (isNonHumanFacility(name)) continue;
     const addrParts = [p.street, p.district || p.locality, cleanAdminName(p.city || cityHint), cleanAdminName(p.state || stateHint), p.postcode].filter(Boolean);
 
     results.push({
@@ -1033,16 +1205,19 @@ export async function discoverNearbyOsmSafetyResources(lat, lng, cityHint = 'Loc
     })
     .catch(() => []);
 
-  const [photonItems, overpassItems] = await Promise.all([
+  const [arcItems, photonItems, overpassItems] = await Promise.all([
+    discoverViaArcGis(numLat, numLng, cityHint, stateHint).catch(() => []),
     discoverViaPhoton(numLat, numLng, cityHint, stateHint).catch(() => []),
     overpassPromise,
   ]);
 
-  let merged = [...overpassItems, ...photonItems];
+  let merged = [...arcItems, ...overpassItems, ...photonItems].filter(
+    (item) => !isNonHumanFacility(item.name)
+  );
 
   if (merged.length < 3) {
     const nominatimItems = await discoverViaNominatim(numLat, numLng, cityHint, stateHint).catch(() => []);
-    merged = [...merged, ...nominatimItems];
+    merged = [...merged, ...nominatimItems].filter((item) => !isNonHumanFacility(item.name));
   }
 
   // Deduplicate by ID or very close coordinates + same name

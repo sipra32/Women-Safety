@@ -331,5 +331,9 @@ describe('SafeHer Women Safety Platform End-to-End API', () => {
     assert.equal(remoteVols.data.localCount, 0);
     assert.equal(remoteVols.data.responders.length, 0);
     assert.ok(remoteVols.data.nearestRegional.length >= 1);
+
+    const koraputSearch = await api('/location/search?q=koraput', { token: womanToken });
+    assert.equal(koraputSearch.status, 200);
+    assert.ok(koraputSearch.data.results.some((r) => r.city === 'Koraput'));
   });
 });
