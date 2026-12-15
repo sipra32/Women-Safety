@@ -2,6 +2,7 @@ import express from 'express';
 import { getDb } from '../db.js';
 import { eventBus } from '../events.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import { discoverNearbyOsmSafetyResources } from '../services/locationService.js';
 import { newId } from '../utils/crypto.js';
 import { haversineKm, isValidCoords } from '../utils/geo.js';
 
@@ -26,21 +27,65 @@ function formatResource(r, refLat, refLng) {
   };
 }
 
-router.get('/', requireAuth, (req, res) => {
+router.get('/', requireAuth, async (req, res) => {
   const lat = req.query.lat !== undefined ? Number(req.query.lat) : req.user.home_lat;
   const lng = req.query.lng !== undefined ? Number(req.query.lng) : req.user.home_lng;
+  const cityHint = typeof req.query.city === 'string' && req.query.city.trim() ? req.query.city.trim() : req.user.city;
   const includeInactive = req.user.role === 'admin' && req.query.all === 'true';
+  const discover = req.query.discover !== 'false';
 
   const db = getDb();
-  const rows = includeInactive
+  let rows = includeInactive
     ? db.prepare('SELECT * FROM safety_resources ORDER BY created_at DESC').all()
     : db.prepare('SELECT * FROM safety_resources WHERE is_active = 1 ORDER BY created_at DESC').all();
 
-  const resources = rows
+  if (!includeInactive && discover && isValidCoords(lat, lng)) {
+    const localCount = rows.filter((r) => {
+      const d = haversineKm(lat, lng, r.lat, r.lng);
+      return d !== null && d <= 35;
+    }).length;
+
+    if (localCount < 3) {
+      const discovered = await discoverNearbyOsmSafetyResources(lat, lng, cityHint);
+      if (discovered.length > 0) {
+        const now = new Date().toISOString();
+        const insertIgnore = db.prepare(`
+          INSERT OR IGNORE INTO safety_resources (id, name, type, address, city, lat, lng, radius_m, phone, hours, is_active, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        `);
+        for (const item of discovered) {
+          insertIgnore.run(
+            item.externalId,
+            item.name,
+            item.type,
+            item.address,
+            item.city,
+            item.lat,
+            item.lng,
+            item.radiusM,
+            item.phone,
+            item.hours,
+            now
+          );
+        }
+        rows = db.prepare('SELECT * FROM safety_resources WHERE is_active = 1 ORDER BY created_at DESC').all();
+      }
+    }
+  }
+
+  const formatted = rows
     .map((r) => formatResource(r, lat, lng))
     .sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
 
-  res.json({ resources });
+  const nearbyOnly = !includeInactive && isValidCoords(lat, lng)
+    ? formatted.filter((r) => r.distanceKm !== null && r.distanceKm <= 60)
+    : [];
+
+  res.json({
+    resources: nearbyOnly.length > 0 ? nearbyOnly : formatted,
+    allResourcesCount: formatted.length,
+    localCount: nearbyOnly.length,
+  });
 });
 
 router.post('/', requireAuth, requireRole('admin'), (req, res) => {

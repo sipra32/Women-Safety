@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
+import LocationSearchBar from './LocationSearchBar.jsx';
 import SafetyMap from './SafetyMap.jsx';
 
 export default function VolunteerDashboard({ user, sseEvent }) {
@@ -21,6 +22,7 @@ export default function VolunteerDashboard({ user, sseEvent }) {
   );
   const [alerts, setAlerts] = useState([]);
   const [resources, setResources] = useState([]);
+  const [currentAddress, setCurrentAddress] = useState(user.city || 'Active Patrol Zone');
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState('');
@@ -54,8 +56,27 @@ export default function VolunteerDashboard({ user, sseEvent }) {
 
       const lat = volRes.volunteer?.currentLat || 12.9742;
       const lng = volRes.volunteer?.currentLng || 77.6032;
-      const resData = await api.getResources(lat, lng);
+      const resData = await api.getResources(lat, lng, false, user.city || '');
       setResources(resData.resources || []);
+      api.reverseGeocode(lat, lng).then((r) => {
+        if (r.address?.shortLabel) setCurrentAddress(r.address.shortLabel);
+      }).catch(() => {});
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleSelectPatrolLocation(loc) {
+    setError('');
+    try {
+      const addr = loc.shortLabel || loc.label;
+      await api.updateCurrentLocation({ lat: loc.lat, lng: loc.lng, city: loc.city });
+      const res = await api.updateVolunteerMe({ lat: loc.lat, lng: loc.lng });
+      setVolunteer(res.volunteer);
+      setCurrentAddress(addr);
+      const resData = await api.getResources(loc.lat, loc.lng, false, loc.city);
+      setResources(resData.resources || []);
+      showToast(`Patrol location & nearby safe zones updated to ${addr}.`);
     } catch (err) {
       setError(err.message);
     }
@@ -214,6 +235,16 @@ export default function VolunteerDashboard({ user, sseEvent }) {
         </div>
       )}
 
+      <LocationSearchBar
+        currentAddress={currentAddress}
+        coords={
+          volunteer
+            ? { lat: volunteer.currentLat, lng: volunteer.currentLng }
+            : null
+        }
+        onSelectLocation={handleSelectPatrolLocation}
+      />
+
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Active Assignment or Incoming Alerts */}
         <div className="space-y-4 lg:col-span-5">
@@ -365,6 +396,7 @@ export default function VolunteerDashboard({ user, sseEvent }) {
                   ? { lat: incomingQueue[0].latestLat, lng: incomingQueue[0].latestLng }
                   : { lat: volunteer?.currentLat || 12.9742, lng: volunteer?.currentLng || 77.6032 }
               }
+              locationLabel={currentAddress}
               activeAlert={assignedActive || incomingQueue[0] || null}
               responders={
                 volunteer

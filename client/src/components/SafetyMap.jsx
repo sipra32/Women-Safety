@@ -86,16 +86,19 @@ function RadarFallback({ center, markers, trail }) {
 
 export default function SafetyMap({
   center = { lat: 12.9716, lng: 77.5946 },
+  locationLabel = '',
   userCoords = null,
   activeAlert = null,
   responders = [],
   resources = [],
   trail = [],
   heightClass = 'h-80',
+  onPickLocation = null,
 }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
+  const prevCenterRef = useRef(center);
   const [viewMode, setViewMode] = useState('map');
 
   const markers = useMemo(() => {
@@ -170,7 +173,7 @@ export default function SafetyMap({
     if (!mapRef.current) {
       mapRef.current = L.map(containerRef.current, {
         center: [center.lat, center.lng],
-        zoom: 14,
+        zoom: 13,
         zoomControl: true,
       });
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -178,6 +181,11 @@ export default function SafetyMap({
         maxZoom: 19,
       }).addTo(mapRef.current);
       layerRef.current = L.layerGroup().addTo(mapRef.current);
+      if (onPickLocation) {
+        mapRef.current.on('click', (e) => {
+          onPickLocation(Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6)));
+        });
+      }
     }
 
     const map = mapRef.current;
@@ -206,7 +214,15 @@ export default function SafetyMap({
       ).addTo(layer);
     }
 
-    map.setView([center.lat, center.lng], map.getZoom(), { animate: true });
+    const prev = prevCenterRef.current;
+    const jumpedFar =
+      Math.abs(prev.lat - center.lat) > 0.1 || Math.abs(prev.lng - center.lng) > 0.1;
+    if (jumpedFar) {
+      map.flyTo([center.lat, center.lng], 13, { duration: 0.9 });
+    } else {
+      map.setView([center.lat, center.lng], map.getZoom(), { animate: true });
+    }
+    prevCenterRef.current = center;
 
     return () => {};
   }, [viewMode, center.lat, center.lng, markers, trail]);
@@ -265,9 +281,12 @@ export default function SafetyMap({
         ) : (
           <RadarFallback center={center} markers={markers} trail={trail} />
         )}
-        <div className="pointer-events-none absolute right-2 top-2 z-[400] flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-sm backdrop-blur">
-          <LocateFixed className="h-3 w-3 text-rose-600" />
-          {center.lat.toFixed(4)}, {center.lng.toFixed(4)}
+        <div className="pointer-events-none absolute right-2 top-2 z-[400] flex max-w-[75%] items-center gap-1 rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-sm backdrop-blur">
+          <LocateFixed className="h-3 w-3 shrink-0 text-rose-600" />
+          <span className="truncate">
+            {locationLabel ? `${locationLabel} · ` : ''}
+            {center.lat.toFixed(4)}, {center.lng.toFixed(4)}
+          </span>
         </div>
       </div>
     </div>

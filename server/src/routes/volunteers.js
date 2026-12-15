@@ -77,9 +77,9 @@ router.get('/nearby', requireAuth, (req, res) => {
   const lng = req.query.lng !== undefined ? Number(req.query.lng) : req.user.home_lng;
 
   const db = getDb();
-  const rows = db
+  const allRows = db
     .prepare(
-      `SELECT v.id, v.badge_number, v.responder_type, v.organization, v.skills, v.availability, v.current_lat, v.current_lng, u.name
+      `SELECT v.id, v.badge_number, v.responder_type, v.organization, v.skills, v.availability, v.current_lat, v.current_lng, u.name, u.city
        FROM volunteers v
        JOIN users u ON u.id = v.user_id
        WHERE v.verification_status = 'verified' AND u.status = 'active'`
@@ -90,6 +90,7 @@ router.get('/nearby', requireAuth, (req, res) => {
       return {
         id: v.id,
         name: v.name,
+        city: v.city,
         badgeNumber: v.badge_number,
         responderType: v.responder_type,
         organization: v.organization,
@@ -99,11 +100,17 @@ router.get('/nearby', requireAuth, (req, res) => {
         lng: v.current_lng,
         distanceKm,
         etaMinutes: estimateEtaMinutes(distanceKm),
+        isLocal: distanceKm !== null && distanceKm <= 60,
       };
     })
     .sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
 
-  res.json({ responders: rows });
+  const localRows = allRows.filter((r) => r.isLocal);
+  res.json({
+    responders: localRows.length > 0 ? localRows : allRows.slice(0, 4),
+    localCount: localRows.length,
+    totalVerifiedCount: allRows.length,
+  });
 });
 
 export default router;

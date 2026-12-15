@@ -3,6 +3,7 @@ import { getDb } from '../db.js';
 import { eventBus } from '../events.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { enrichAlert } from '../services/alertService.js';
+import { reverseGeocode } from '../services/locationService.js';
 import { decryptText, newId } from '../utils/crypto.js';
 import { haversineKm, isValidCoords } from '../utils/geo.js';
 
@@ -115,14 +116,14 @@ router.get('/', requireAuth, (req, res) => {
   return res.json({ alerts: filtered.map((r) => enrichAlert(r)) });
 });
 
-router.post('/', requireAuth, requireRole('woman'), (req, res) => {
+router.post('/', requireAuth, requireRole('woman'), async (req, res) => {
   const {
     lat,
     lng,
     category = 'SOS Distress',
     severity = 'critical',
     message = 'Immediate emergency assistance requested.',
-    addressLabel = 'Live GPS Location',
+    addressLabel,
     silentAlert,
   } = req.body || {};
 
@@ -132,6 +133,12 @@ router.post('/', requireAuth, requireRole('woman'), (req, res) => {
 
   if (!isValidCoords(parsedLat, parsedLng)) {
     return res.status(400).json({ error: 'Valid latitude and longitude coordinates are required.' });
+  }
+
+  let resolvedAddress = addressLabel ? String(addressLabel).trim() : '';
+  if (!resolvedAddress || resolvedAddress === 'Live GPS Location') {
+    const geo = await reverseGeocode(parsedLat, parsedLng);
+    resolvedAddress = geo?.shortLabel || geo?.label || `GPS ${parsedLat.toFixed(4)}, ${parsedLng.toFixed(4)}`;
   }
 
   const profile = db.prepare('SELECT silent_mode FROM safety_profiles WHERE user_id = ?').get(req.user.id);
@@ -178,7 +185,7 @@ router.post('/', requireAuth, requireRole('woman'), (req, res) => {
       parsedLng,
       parsedLat,
       parsedLng,
-      String(addressLabel),
+      String(resolvedAddress),
       now,
       now
     );

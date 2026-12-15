@@ -20,6 +20,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
+import LocationSearchBar from './LocationSearchBar.jsx';
 import SafetyMap from './SafetyMap.jsx';
 
 const INCIDENT_CATEGORIES = [
@@ -38,7 +39,11 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
     lat: user.homeLat || 12.9716,
     lng: user.homeLng || 77.5946,
   });
-  const [gpsStatus, setGpsStatus] = useState('Using default metro coordinates (click Sync GPS for device location)');
+  const [currentCity, setCurrentCity] = useState(user.city || 'Bengaluru');
+  const [currentAddress, setCurrentAddress] = useState(
+    user.city ? `${user.city}` : 'MG Road, Bengaluru'
+  );
+  const [gpsStatus, setGpsStatus] = useState('Search any city/area above or sync device GPS');
 
   const [alerts, setAlerts] = useState([]);
   const [contacts, setContacts] = useState([]);
@@ -85,14 +90,14 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
     setTimeout(() => setToast(''), 4000);
   }
 
-  async function loadAll(refLat = coords.lat, refLng = coords.lng) {
+  async function loadAll(refLat = coords.lat, refLng = coords.lng, refCity = currentCity) {
     try {
       const [alertsRes, contactsRes, profileRes, respRes, resRes] = await Promise.all([
         api.getAlerts(),
         api.getContacts(),
         api.getProfile(),
         api.getNearbyResponders(refLat, refLng),
-        api.getResources(refLat, refLng),
+        api.getResources(refLat, refLng, false, refCity),
       ]);
       setAlerts(alertsRes.alerts || []);
       setContacts(contactsRes.contacts || []);
@@ -116,6 +121,15 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
 
   useEffect(() => {
     loadAll();
+    api
+      .reverseGeocode(coords.lat, coords.lng)
+      .then((res) => {
+        if (res.address?.shortLabel) {
+          setCurrentAddress(res.address.shortLabel);
+          if (res.address.city) setCurrentCity(res.address.city);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -152,24 +166,70 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
     return () => clearInterval(timer);
   }, [activeAlert?.id, autoStream]);
 
+  async function handleSelectLocation(loc) {
+    const next = { lat: loc.lat, lng: loc.lng };
+    const nextCity = loc.city || currentCity;
+    const nextAddr = loc.shortLabel || loc.label || `${next.lat.toFixed(4)}, ${next.lng.toFixed(4)}`;
+    setCoords(next);
+    setCurrentCity(nextCity);
+    setCurrentAddress(nextAddr);
+    setGpsStatus(`Location active: ${nextAddr}`);
+    try {
+      await api.updateCurrentLocation({ lat: next.lat, lng: next.lng, city: nextCity });
+      await loadAll(next.lat, next.lng, nextCity);
+      showToast(`Location & nearby addresses updated to ${nextAddr}.`);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleMapClick(lat, lng) {
+    const next = { lat, lng };
+    setCoords(next);
+    setGpsStatus('Resolving selected map address...');
+    try {
+      const rev = await api.reverseGeocode(lat, lng);
+      const addr = rev.address?.shortLabel || rev.address?.label || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      const city = rev.address?.city || currentCity;
+      setCurrentAddress(addr);
+      setCurrentCity(city);
+      setGpsStatus(`Location active: ${addr}`);
+      await api.updateCurrentLocation({ lat, lng, city });
+      await loadAll(lat, lng, city);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
   function syncDeviceGps() {
     if (!navigator.geolocation) {
-      setGpsStatus('Browser geolocation unavailable — using adjustable coordinates.');
+      setGpsStatus('Browser geolocation unavailable — use search above or click the map.');
       return;
     }
     setGpsStatus('Acquiring GPS fix...');
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
+      async (pos) => {
         const next = {
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
         };
         setCoords(next);
-        setGpsStatus(`Live GPS locked (±${Math.round(pos.coords.accuracy)}m)`);
-        loadAll(next.lat, next.lng);
+        try {
+          const rev = await api.reverseGeocode(next.lat, next.lng);
+          const addr = rev.address?.shortLabel || `${next.lat.toFixed(4)}, ${next.lng.toFixed(4)}`;
+          const city = rev.address?.city || currentCity;
+          setCurrentAddress(addr);
+          setCurrentCity(city);
+          setGpsStatus(`Live GPS locked: ${addr} (±${Math.round(pos.coords.accuracy)}m)`);
+          await api.updateCurrentLocation({ lat: next.lat, lng: next.lng, city });
+          await loadAll(next.lat, next.lng, city);
+        } catch {
+          setGpsStatus(`Live GPS locked (±${Math.round(pos.coords.accuracy)}m)`);
+          await loadAll(next.lat, next.lng, currentCity);
+        }
       },
       () => {
-        setGpsStatus('Location permission denied — using metro coordinates.');
+        setGpsStatus('Location permission denied — search any city above or click map.');
       },
       { enableHighAccuracy: true, timeout: 6000 }
     );
@@ -185,7 +245,7 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
         category,
         severity: category === 'Late Night Escort' ? 'medium' : 'critical',
         message: message.trim() || `Immediate ${category} assistance requested.`,
-        addressLabel: `GPS ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`,
+        addressLabel: currentAddress || `GPS ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`,
         silentAlert: silentOverride,
       });
       setAlerts((prev) => [res.alert, ...prev]);
@@ -208,13 +268,23 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
     };
     setCoords(next);
     try {
+      let resolvedLabel = `${currentAddress} (${next.lat.toFixed(4)}, ${next.lng.toFixed(4)})`;
+      try {
+        const rev = await api.reverseGeocode(next.lat, next.lng);
+        if (rev.address?.shortLabel) {
+          resolvedLabel = rev.address.shortLabel;
+          setCurrentAddress(resolvedLabel);
+        }
+      } catch {
+        // keep fallback label
+      }
       const res = await api.pushAlertLocation(activeAlert.id, {
         ...next,
         speedKmh: 14,
-        addressLabel: `Live GPS ${next.lat.toFixed(4)}, ${next.lng.toFixed(4)}`,
+        addressLabel: resolvedLabel,
       });
       setAlerts((prev) => prev.map((a) => (a.id === res.alert.id ? res.alert : a)));
-      showToast('Live location ping broadcasted to responder & emergency contacts.');
+      showToast(`Live location ping updated: ${resolvedLabel}`);
     } catch (err) {
       setError(err.message);
     }
@@ -335,6 +405,13 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
       )}
 
       {tab === 'sos' && (
+        <div className="space-y-4">
+          <LocationSearchBar
+            currentAddress={currentAddress}
+            coords={coords}
+            onSelectLocation={handleSelectLocation}
+            onSyncGps={syncDeviceGps}
+          />
         <div className="grid gap-6 lg:grid-cols-12">
           {/* Panic-friendly SOS Trigger or Active Alert Console */}
           <div className="space-y-4 lg:col-span-5">
@@ -551,10 +628,10 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
             {/* Quick Nearby Safe Zones List */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-900">
-                <Shield className="h-4 w-4 text-indigo-600" /> Nearest Safe Zones & Support Hubs
+                <Shield className="h-4 w-4 text-indigo-600" /> Safe Zones near {currentCity}
               </h3>
               <div className="space-y-2.5">
-                {resources.slice(0, 4).map((r) => (
+                {resources.slice(0, 5).map((r) => (
                   <div key={r.id} className="flex items-start justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 p-3">
                     <div>
                       <p className="text-xs font-bold text-slate-900">{r.name}</p>
@@ -579,21 +656,26 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
           <div className="space-y-4 lg:col-span-7">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="mb-3 flex items-center justify-between">
-                <h2 className="font-display text-base font-bold text-slate-900">
-                  Live Safety Map & Nearby Responders
-                </h2>
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    Live Safety Map — {currentAddress}
+                  </h2>
+                  <p className="text-[11px] text-slate-500">Click anywhere on the map or search above to update addresses & nearby safe zones</p>
+                </div>
                 <span className="text-xs text-slate-500">
                   {resources.length} safe zones · {responders.length} verified responders
                 </span>
               </div>
               <SafetyMap
                 center={activeAlert ? { lat: activeAlert.latestLat, lng: activeAlert.latestLng } : coords}
+                locationLabel={currentAddress}
                 userCoords={coords}
                 activeAlert={activeAlert}
                 responders={responders}
                 resources={resources}
                 trail={activeAlert?.locationTrail || []}
                 heightClass="h-[420px]"
+                onPickLocation={handleMapClick}
               />
             </div>
 
@@ -624,6 +706,7 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
               </div>
             </div>
           </div>
+        </div>
         </div>
       )}
 

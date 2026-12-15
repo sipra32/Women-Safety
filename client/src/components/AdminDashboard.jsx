@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api, getToken } from '../lib/api.js';
+import LocationSearchBar from './LocationSearchBar.jsx';
 import SafetyMap from './SafetyMap.jsx';
 
 export default function AdminDashboard({ sseEvent }) {
@@ -24,6 +25,8 @@ export default function AdminDashboard({ sseEvent }) {
   const [volunteers, setVolunteers] = useState([]);
   const [users, setUsers] = useState([]);
   const [resources, setResources] = useState([]);
+  const [focusCoords, setFocusCoords] = useState({ lat: 20.2961, lng: 85.8245 });
+  const [focusAddress, setFocusAddress] = useState('Bhubaneswar / All Regions');
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
 
@@ -44,14 +47,14 @@ export default function AdminDashboard({ sseEvent }) {
     setTimeout(() => setToast(''), 4000);
   }
 
-  async function loadAll() {
+  async function loadAll(refCoords = focusCoords) {
     try {
       const [kpiRes, alertsRes, volsRes, usersRes, resData] = await Promise.all([
         api.getAdminKpis(),
         api.getAlerts(),
         api.getAdminVolunteers(),
         api.getAdminUsers(),
-        api.getResources(12.9716, 77.5946, true),
+        api.getResources(refCoords.lat, refCoords.lng, true),
       ]);
       setKpis(kpiRes.kpis);
       setAlerts(alertsRes.alerts || []);
@@ -61,6 +64,22 @@ export default function AdminDashboard({ sseEvent }) {
     } catch (err) {
       setError(err.message);
     }
+  }
+
+  async function handleSelectFocusLocation(loc) {
+    const next = { lat: loc.lat, lng: loc.lng };
+    const addr = loc.shortLabel || loc.label;
+    setFocusCoords(next);
+    setFocusAddress(addr);
+    setNewZone((prev) => ({
+      ...prev,
+      city: loc.city || prev.city,
+      address: loc.shortLabel || prev.address,
+      lat: loc.lat,
+      lng: loc.lng,
+    }));
+    await loadAll(next);
+    showToast(`Operations view & Safe Zones sorted for ${addr}.`);
   }
 
   useEffect(() => {
@@ -238,6 +257,11 @@ export default function AdminDashboard({ sseEvent }) {
 
       {tab === 'overview' && kpis && (
         <div className="space-y-6">
+          <LocationSearchBar
+            currentAddress={focusAddress}
+            coords={focusCoords}
+            onSelectLocation={handleSelectFocusLocation}
+          />
           {/* KPI Grid */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -282,8 +306,9 @@ export default function AdminDashboard({ sseEvent }) {
                 center={
                   activeAlerts[0]
                     ? { lat: activeAlerts[0].latestLat, lng: activeAlerts[0].latestLng }
-                    : { lat: 12.9716, lng: 77.5946 }
+                    : focusCoords
                 }
+                locationLabel={focusAddress}
                 activeAlert={activeAlerts[0] || null}
                 responders={volunteers
                   .filter((v) => v.verificationStatus === 'verified')

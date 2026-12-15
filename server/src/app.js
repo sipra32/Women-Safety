@@ -8,6 +8,7 @@ import adminRoutes from './routes/admin.js';
 import alertRoutes from './routes/alerts.js';
 import authRoutes from './routes/auth.js';
 import eventRoutes from './routes/events.js';
+import locationRoutes from './routes/location.js';
 import profileRoutes from './routes/profile.js';
 import resourceRoutes from './routes/resources.js';
 import volunteerRoutes from './routes/volunteers.js';
@@ -49,6 +50,7 @@ export function createApp() {
   app.use('/api/resources', resourceRoutes);
   app.use('/api/admin', adminRoutes);
   app.use('/api/events', eventRoutes);
+  app.use('/api/location', locationRoutes);
 
   app.use('/api', (req, res) => {
     res.status(404).json({ error: `API endpoint ${req.method} ${req.originalUrl} not found.` });

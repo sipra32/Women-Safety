@@ -244,4 +244,48 @@ describe('SafeHer Women Safety Platform End-to-End API', () => {
     const csvText = await csv.text();
     assert.ok(csvText.includes('Alert ID,Created At'));
   });
+
+  it('searches Bhubaneswar location and returns up-to-date Bhubaneswar addresses, safe zones, and responders', async () => {
+    const search = await api('/location/search?q=bhubaneswar', { token: womanToken });
+    assert.equal(search.status, 200);
+    assert.ok(search.data.results.length >= 1);
+    const bbsr = search.data.results.find((r) => r.city === 'Bhubaneswar');
+    assert.ok(bbsr);
+
+    const rev = await api(`/location/reverse?lat=${bbsr.lat}&lng=${bbsr.lng}`, { token: womanToken });
+    assert.equal(rev.status, 200);
+    assert.ok(rev.data.address.shortLabel.toLowerCase().includes('bhubaneswar'));
+
+    const upd = await api('/location/current', {
+      method: 'PATCH',
+      token: womanToken,
+      body: { lat: bbsr.lat, lng: bbsr.lng, city: 'Bhubaneswar' },
+    });
+    assert.equal(upd.status, 200);
+    assert.equal(upd.data.location.city, 'Bhubaneswar');
+
+    const resources = await api(
+      `/resources?lat=${bbsr.lat}&lng=${bbsr.lng}&city=Bhubaneswar&discover=false`,
+      { token: womanToken }
+    );
+    assert.equal(resources.status, 200);
+    assert.ok(resources.data.localCount >= 5);
+    assert.ok(resources.data.resources.every((r) => r.distanceKm <= 60));
+    assert.ok(resources.data.resources.some((r) => r.address.includes('Bhubaneswar')));
+
+    const responders = await api(`/volunteers/nearby?lat=${bbsr.lat}&lng=${bbsr.lng}`, {
+      token: womanToken,
+    });
+    assert.equal(responders.status, 200);
+    assert.ok(responders.data.localCount >= 2);
+    assert.ok(responders.data.responders.some((r) => r.city === 'Bhubaneswar'));
+
+    const bbsrSos = await api('/alerts', {
+      method: 'POST',
+      token: womanToken,
+      body: { lat: bbsr.lat, lng: bbsr.lng, category: 'Unsafe Commute' },
+    });
+    assert.equal(bbsrSos.status, 201);
+    assert.ok(bbsrSos.data.alert.addressLabel.toLowerCase().includes('bhubaneswar'));
+  });
 });

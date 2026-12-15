@@ -67,8 +67,18 @@ export const api = {
   getNearbyResponders: (lat, lng) =>
     request(`/volunteers/nearby?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`),
 
-  getResources: (lat, lng, all = false) =>
-    request(`/resources?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}${all ? '&all=true' : ''}`),
+  searchLocations: (q) => request(`/location/search?q=${encodeURIComponent(q)}`),
+  reverseGeocode: (lat, lng) =>
+    request(`/location/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`),
+  updateCurrentLocation: (payload) =>
+    request('/location/current', { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  getResources: (lat, lng, all = false, city = '') =>
+    request(
+      `/resources?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}${all ? '&all=true' : ''}${
+        city ? `&city=${encodeURIComponent(city)}` : ''
+      }`
+    ),
   createResource: (payload) => request('/resources', { method: 'POST', body: JSON.stringify(payload) }),
   updateResource: (id, payload) =>
     request(`/resources/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
