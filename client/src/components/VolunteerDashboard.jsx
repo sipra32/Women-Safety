@@ -74,7 +74,7 @@ export default function VolunteerDashboard({ user, sseEvent }) {
       const res = await api.updateVolunteerMe({ lat: loc.lat, lng: loc.lng });
       setVolunteer(res.volunteer);
       setCurrentAddress(addr);
-      const resData = await api.getResources(loc.lat, loc.lng, false, loc.city);
+      const resData = await api.getResources(loc.lat, loc.lng, false, loc.city, loc.state || '');
       setResources(resData.resources || []);
       showToast(`Patrol location & nearby safe zones updated to ${addr}.`);
     } catch (err) {

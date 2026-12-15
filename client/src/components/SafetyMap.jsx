@@ -99,6 +99,8 @@ export default function SafetyMap({
   const mapRef = useRef(null);
   const layerRef = useRef(null);
   const prevCenterRef = useRef(center);
+  const onPickLocationRef = useRef(onPickLocation);
+  onPickLocationRef.current = onPickLocation;
   const [viewMode, setViewMode] = useState('map');
 
   const markers = useMemo(() => {
@@ -181,9 +183,9 @@ export default function SafetyMap({
         maxZoom: 19,
       }).addTo(mapRef.current);
       layerRef.current = L.layerGroup().addTo(mapRef.current);
-      if (onPickLocation) {
+      if (onPickLocationRef.current) {
         mapRef.current.on('click', (e) => {
-          onPickLocation(Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6)));
+          onPickLocationRef.current?.(Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6)));
         });
       }
     }

@@ -2,7 +2,11 @@ import express from 'express';
 import { getDb } from '../db.js';
 import { eventBus } from '../events.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
-import { discoverNearbyOsmSafetyResources } from '../services/locationService.js';
+import {
+  buildAnchoredEmergencyDesks,
+  discoverNearbyOsmSafetyResources,
+  getStateEmergencyMeta,
+} from '../services/locationService.js';
 import { newId } from '../utils/crypto.js';
 import { haversineKm, isValidCoords } from '../utils/geo.js';
 
@@ -31,6 +35,7 @@ router.get('/', requireAuth, async (req, res) => {
   const lat = req.query.lat !== undefined ? Number(req.query.lat) : req.user.home_lat;
   const lng = req.query.lng !== undefined ? Number(req.query.lng) : req.user.home_lng;
   const cityHint = typeof req.query.city === 'string' && req.query.city.trim() ? req.query.city.trim() : req.user.city;
+  const stateHint = typeof req.query.state === 'string' && req.query.state.trim() ? req.query.state.trim() : '';
   const includeInactive = req.user.role === 'admin' && req.query.all === 'true';
   const discover = req.query.discover !== 'false';
 
@@ -39,6 +44,7 @@ router.get('/', requireAuth, async (req, res) => {
     ? db.prepare('SELECT * FROM safety_resources ORDER BY created_at DESC').all()
     : db.prepare('SELECT * FROM safety_resources WHERE is_active = 1 ORDER BY created_at DESC').all();
 
+  let discoveredCount = 0;
   if (!includeInactive && discover && isValidCoords(lat, lng)) {
     const localCount = rows.filter((r) => {
       const d = haversineKm(lat, lng, r.lat, r.lng);
@@ -46,8 +52,9 @@ router.get('/', requireAuth, async (req, res) => {
     }).length;
 
     if (localCount < 3) {
-      const discovered = await discoverNearbyOsmSafetyResources(lat, lng, cityHint);
+      const discovered = await discoverNearbyOsmSafetyResources(lat, lng, cityHint, stateHint);
       if (discovered.length > 0) {
+        discoveredCount = discovered.length;
         const now = new Date().toISOString();
         const insertIgnore = db.prepare(`
           INSERT OR IGNORE INTO safety_resources (id, name, type, address, city, lat, lng, radius_m, phone, hours, is_active, created_at)
@@ -77,14 +84,35 @@ router.get('/', requireAuth, async (req, res) => {
     .map((r) => formatResource(r, lat, lng))
     .sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
 
-  const nearbyOnly = !includeInactive && isValidCoords(lat, lng)
+  const emergencyMeta = getStateEmergencyMeta(stateHint, cityHint);
+
+  if (includeInactive) {
+    return res.json({
+      resources: formatted,
+      allResourcesCount: formatted.length,
+      localCount: formatted.filter((r) => r.distanceKm !== null && r.distanceKm <= 60).length,
+      emergencyMeta,
+    });
+  }
+
+  const nearbyPhysical = isValidCoords(lat, lng)
     ? formatted.filter((r) => r.distanceKm !== null && r.distanceKm <= 60)
-    : [];
+    : formatted;
+
+  // For remote areas with < 3 local physical venues mapped, attach district/state 112 & 181 ERSS coordination hubs at the searched coordinates
+  const resources =
+    nearbyPhysical.length >= 3
+      ? nearbyPhysical
+      : isValidCoords(lat, lng)
+      ? [...nearbyPhysical, ...buildAnchoredEmergencyDesks(lat, lng, cityHint, stateHint)]
+      : nearbyPhysical;
 
   res.json({
-    resources: nearbyOnly.length > 0 ? nearbyOnly : formatted,
+    resources,
     allResourcesCount: formatted.length,
-    localCount: nearbyOnly.length,
+    localCount: nearbyPhysical.length,
+    discoveredCount,
+    emergencyMeta,
   });
 });
 

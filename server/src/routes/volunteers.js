@@ -107,7 +107,8 @@ router.get('/nearby', requireAuth, (req, res) => {
 
   const localRows = allRows.filter((r) => r.isLocal);
   res.json({
-    responders: localRows.length > 0 ? localRows : allRows.slice(0, 4),
+    responders: localRows,
+    nearestRegional: localRows.length === 0 ? allRows.slice(0, 3) : [],
     localCount: localRows.length,
     totalVerifiedCount: allRows.length,
   });

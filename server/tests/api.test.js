@@ -288,4 +288,48 @@ describe('SafeHer Women Safety Platform End-to-End API', () => {
     assert.equal(bbsrSos.status, 201);
     assert.ok(bbsrSos.data.alert.addressLabel.toLowerCase().includes('bhubaneswar'));
   });
+
+  it('protects any Indian city and provides honest 112/181 dispatch in remote towns', async () => {
+    for (const [query, city, state] of [
+      ['jaipur', 'Jaipur', 'Rajasthan'],
+      ['guwahati', 'Guwahati', 'Assam'],
+      ['kochi', 'Kochi', 'Kerala'],
+      ['rourkela', 'Rourkela', 'Odisha'],
+    ]) {
+      const s = await api(`/location/search?q=${encodeURIComponent(query)}`, { token: womanToken });
+      assert.equal(s.status, 200);
+      const match = s.data.results.find((r) => r.city === city);
+      assert.ok(match, `expected match for ${city}`);
+
+      const resData = await api(
+        `/resources?lat=${match.lat}&lng=${match.lng}&city=${encodeURIComponent(city)}&state=${encodeURIComponent(state)}&discover=false`,
+        { token: womanToken }
+      );
+      assert.equal(resData.status, 200);
+      assert.ok(resData.data.resources.length >= 2);
+      assert.ok(resData.data.resources.every((r) => r.distanceKm <= 60));
+      assert.equal(resData.data.emergencyMeta.city, city);
+
+      const vols = await api(`/volunteers/nearby?lat=${match.lat}&lng=${match.lng}`, { token: womanToken });
+      assert.equal(vols.status, 200);
+      assert.ok(vols.data.localCount >= 1);
+      assert.ok(vols.data.responders.every((r) => r.isLocal && r.distanceKm <= 60));
+    }
+
+    // Remote town with no seeded city volunteer still gets local 112/181 anchored protocols without fake faraway results
+    const remoteRes = await api(
+      '/resources?lat=27.5861&lng=91.8594&city=Tawang&state=Arunachal%20Pradesh&discover=false',
+      { token: womanToken }
+    );
+    assert.equal(remoteRes.status, 200);
+    assert.equal(remoteRes.data.localCount, 0);
+    assert.ok(remoteRes.data.resources.every((r) => r.isNationalProtocol && r.distanceKm <= 2));
+    assert.ok(remoteRes.data.emergencyMeta.unitName.includes('Arunachal'));
+
+    const remoteVols = await api('/volunteers/nearby?lat=27.5861&lng=91.8594', { token: womanToken });
+    assert.equal(remoteVols.status, 200);
+    assert.equal(remoteVols.data.localCount, 0);
+    assert.equal(remoteVols.data.responders.length, 0);
+    assert.ok(remoteVols.data.nearestRegional.length >= 1);
+  });
 });

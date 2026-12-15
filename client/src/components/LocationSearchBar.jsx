@@ -4,15 +4,17 @@ import { api } from '../lib/api.js';
 
 const QUICK_CITIES = [
   { label: 'Bhubaneswar', query: 'Bhubaneswar' },
-  { label: 'Saheed Nagar', query: 'Saheed Nagar, Bhubaneswar' },
-  { label: 'Patia / KIIT', query: 'Patia, Bhubaneswar' },
-  { label: 'Bengaluru', query: 'Bengaluru' },
+  { label: 'Rourkela', query: 'Rourkela' },
+  { label: 'Jaipur', query: 'Jaipur' },
+  { label: 'Guwahati', query: 'Guwahati' },
+  { label: 'Kochi', query: 'Kochi' },
   { label: 'New Delhi', query: 'New Delhi' },
   { label: 'Mumbai', query: 'Mumbai' },
 ];
 
 export default function LocationSearchBar({
   currentAddress,
+  fullAddress = '',
   coords,
   onSelectLocation,
   onSyncGps,
@@ -118,7 +120,7 @@ export default function LocationSearchBar({
               value={query}
               onFocus={() => results.length > 0 && setOpen(true)}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search city, area, or street (e.g., Bhubaneswar, Patia, Saheed Nagar...)"
+              placeholder="Search any city, town, landmark, street, or PIN code in India (e.g., Hawa Mahal Jaipur, 751024, Kochi...)"
               className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-9 pr-8 text-sm text-slate-900 focus:border-rose-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-200"
             />
             {query && (
@@ -158,10 +160,16 @@ export default function LocationSearchBar({
         </form>
 
         {currentAddress && (
-          <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-xs">
+          <div
+            title={fullAddress || currentAddress}
+            className="flex max-w-md items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-xs"
+          >
             <MapPin className="h-4 w-4 shrink-0 text-rose-600" />
             <div className="min-w-0">
               <p className="truncate font-bold text-slate-900">{currentAddress}</p>
+              {fullAddress && fullAddress !== currentAddress && (
+                <p className="truncate text-[11px] text-slate-600">{fullAddress}</p>
+              )}
               {coords && (
                 <p className="font-mono text-[10px] text-slate-500">
                   {coords.lat.toFixed(4)}, {coords.lng.toFixed(4)}

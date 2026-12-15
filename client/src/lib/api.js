@@ -73,11 +73,11 @@ export const api = {
   updateCurrentLocation: (payload) =>
     request('/location/current', { method: 'PATCH', body: JSON.stringify(payload) }),
 
-  getResources: (lat, lng, all = false, city = '') =>
+  getResources: (lat, lng, all = false, city = '', state = '') =>
     request(
       `/resources?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}${all ? '&all=true' : ''}${
         city ? `&city=${encodeURIComponent(city)}` : ''
-      }`
+      }${state ? `&state=${encodeURIComponent(state)}` : ''}`
     ),
   createResource: (payload) => request('/resources', { method: 'POST', body: JSON.stringify(payload) }),
   updateResource: (id, payload) =>

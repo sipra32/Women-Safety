@@ -222,9 +222,13 @@ router.post('/', requireAuth, requireRole('woman'), async (req, res) => {
   const enriched = enrichAlert(createdRow);
   eventBus.emitAlertEvent('alert:created', enriched);
 
+  const localNearby = nearbyVerifiedVols.filter((v) => v.distanceKm !== null && v.distanceKm <= 60);
+
   res.status(201).json({
     alert: enriched,
-    nearbyRespondersCount: nearbyVerifiedVols.length,
+    nearbyRespondersCount: localNearby.length,
+    totalVerifiedRespondersCount: nearbyVerifiedVols.length,
+    regionalFallbackActive: localNearby.length === 0,
     notifiedContacts: contacts,
   });
 });

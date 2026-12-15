@@ -40,15 +40,19 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
     lng: user.homeLng || 77.5946,
   });
   const [currentCity, setCurrentCity] = useState(user.city || 'Bengaluru');
+  const [currentState, setCurrentState] = useState('');
   const [currentAddress, setCurrentAddress] = useState(
     user.city ? `${user.city}` : 'MG Road, Bengaluru'
   );
-  const [gpsStatus, setGpsStatus] = useState('Search any city/area above or sync device GPS');
+  const [fullAddress, setFullAddress] = useState('');
+  const [gpsStatus, setGpsStatus] = useState('Search any city, town, or PIN across India or sync GPS');
 
   const [alerts, setAlerts] = useState([]);
   const [contacts, setContacts] = useState([]);
   const [responders, setResponders] = useState([]);
+  const [nearestRegional, setNearestRegional] = useState([]);
   const [resources, setResources] = useState([]);
+  const [emergencyMeta, setEmergencyMeta] = useState(null);
   const [profile, setProfile] = useState({
     name: user.name,
     phone: user.phone,
@@ -90,19 +94,26 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
     setTimeout(() => setToast(''), 4000);
   }
 
-  async function loadAll(refLat = coords.lat, refLng = coords.lng, refCity = currentCity) {
+  async function loadAll(
+    refLat = coords.lat,
+    refLng = coords.lng,
+    refCity = currentCity,
+    refState = currentState
+  ) {
     try {
       const [alertsRes, contactsRes, profileRes, respRes, resRes] = await Promise.all([
         api.getAlerts(),
         api.getContacts(),
         api.getProfile(),
         api.getNearbyResponders(refLat, refLng),
-        api.getResources(refLat, refLng, false, refCity),
+        api.getResources(refLat, refLng, false, refCity, refState),
       ]);
       setAlerts(alertsRes.alerts || []);
       setContacts(contactsRes.contacts || []);
       setResponders(respRes.responders || []);
+      setNearestRegional(respRes.nearestRegional || []);
       setResources(resRes.resources || []);
+      if (resRes.emergencyMeta) setEmergencyMeta(resRes.emergencyMeta);
       if (profileRes.safetyProfile) {
         setProfile((prev) => ({
           ...prev,
@@ -126,7 +137,9 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
       .then((res) => {
         if (res.address?.shortLabel) {
           setCurrentAddress(res.address.shortLabel);
+          if (res.address.label) setFullAddress(res.address.label);
           if (res.address.city) setCurrentCity(res.address.city);
+          if (res.address.state) setCurrentState(res.address.state);
         }
       })
       .catch(() => {});
@@ -144,7 +157,9 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
         return [incoming, ...prev];
       });
     } else if (sseEvent.name === 'resource:updated') {
-      api.getResources(coords.lat, coords.lng).then((r) => setResources(r.resources || []));
+      api
+        .getResources(coords.lat, coords.lng, false, currentCity, currentState)
+        .then((r) => setResources(r.resources || []));
     }
   }, [sseEvent]);
 
@@ -169,15 +184,18 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
   async function handleSelectLocation(loc) {
     const next = { lat: loc.lat, lng: loc.lng };
     const nextCity = loc.city || currentCity;
+    const nextState = loc.state || '';
     const nextAddr = loc.shortLabel || loc.label || `${next.lat.toFixed(4)}, ${next.lng.toFixed(4)}`;
     setCoords(next);
     setCurrentCity(nextCity);
+    setCurrentState(nextState);
     setCurrentAddress(nextAddr);
-    setGpsStatus(`Location active: ${nextAddr}`);
+    setFullAddress(loc.label || nextAddr);
+    setGpsStatus(`Exact location locked: ${nextAddr}`);
     try {
       await api.updateCurrentLocation({ lat: next.lat, lng: next.lng, city: nextCity });
-      await loadAll(next.lat, next.lng, nextCity);
-      showToast(`Location & nearby addresses updated to ${nextAddr}.`);
+      await loadAll(next.lat, next.lng, nextCity, nextState);
+      showToast(`Protection, safe zones & dispatch updated for ${nextAddr}.`);
     } catch (err) {
       setError(err.message);
     }
@@ -186,16 +204,19 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
   async function handleMapClick(lat, lng) {
     const next = { lat, lng };
     setCoords(next);
-    setGpsStatus('Resolving selected map address...');
+    setGpsStatus('Resolving exact address at clicked coordinates...');
     try {
       const rev = await api.reverseGeocode(lat, lng);
       const addr = rev.address?.shortLabel || rev.address?.label || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
       const city = rev.address?.city || currentCity;
+      const state = rev.address?.state || '';
       setCurrentAddress(addr);
+      setFullAddress(rev.address?.label || addr);
       setCurrentCity(city);
-      setGpsStatus(`Location active: ${addr}`);
+      setCurrentState(state);
+      setGpsStatus(`Exact location locked: ${addr}`);
       await api.updateCurrentLocation({ lat, lng, city });
-      await loadAll(lat, lng, city);
+      await loadAll(lat, lng, city, state);
     } catch (err) {
       setError(err.message);
     }
@@ -218,14 +239,17 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
           const rev = await api.reverseGeocode(next.lat, next.lng);
           const addr = rev.address?.shortLabel || `${next.lat.toFixed(4)}, ${next.lng.toFixed(4)}`;
           const city = rev.address?.city || currentCity;
+          const state = rev.address?.state || '';
           setCurrentAddress(addr);
+          setFullAddress(rev.address?.label || addr);
           setCurrentCity(city);
+          setCurrentState(state);
           setGpsStatus(`Live GPS locked: ${addr} (±${Math.round(pos.coords.accuracy)}m)`);
           await api.updateCurrentLocation({ lat: next.lat, lng: next.lng, city });
-          await loadAll(next.lat, next.lng, city);
+          await loadAll(next.lat, next.lng, city, state);
         } catch {
           setGpsStatus(`Live GPS locked (±${Math.round(pos.coords.accuracy)}m)`);
-          await loadAll(next.lat, next.lng, currentCity);
+          await loadAll(next.lat, next.lng, currentCity, currentState);
         }
       },
       () => {
@@ -245,13 +269,15 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
         category,
         severity: category === 'Late Night Escort' ? 'medium' : 'critical',
         message: message.trim() || `Immediate ${category} assistance requested.`,
-        addressLabel: currentAddress || `GPS ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`,
+        addressLabel: fullAddress || currentAddress || `GPS ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`,
         silentAlert: silentOverride,
       });
       setAlerts((prev) => [res.alert, ...prev]);
       setMessage('');
       showToast(
-        `SOS dispatched! ${res.notifiedContacts?.length || 0} emergency contact(s) & ${res.nearbyRespondersCount || 0} nearby responder(s) alerted.`
+        res.nearbyRespondersCount > 0
+          ? `SOS dispatched! ${res.notifiedContacts?.length || 0} emergency contact(s) & ${res.nearbyRespondersCount} local responder(s) alerted.`
+          : `SOS dispatched for ${currentAddress}! ${res.notifiedContacts?.length || 0} contact(s) notified + 112/181 State Control & national coordinators alerted.`
       );
     } catch (err) {
       setError(err.message);
@@ -408,6 +434,7 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
         <div className="space-y-4">
           <LocationSearchBar
             currentAddress={currentAddress}
+            fullAddress={fullAddress}
             coords={coords}
             onSelectLocation={handleSelectLocation}
             onSyncGps={syncDeviceGps}
@@ -423,7 +450,9 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
                     <p className="text-xs text-slate-500">{gpsStatus}</p>
                   </div>
                   <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
-                    {responders.filter((r) => r.availability === 'available').length} Responders Online
+                    {responders.filter((r) => r.availability === 'available').length > 0
+                      ? `${responders.filter((r) => r.availability === 'available').length} Local Online`
+                      : '112 / 181 Active'}
                   </span>
                 </div>
 
@@ -627,11 +656,30 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
 
             {/* Quick Nearby Safe Zones List */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-900">
-                <Shield className="h-4 w-4 text-indigo-600" /> Safe Zones near {currentCity}
-              </h3>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Shield className="h-4 w-4 text-indigo-600" /> Safe Zones & Police/Medical near {currentCity}
+                </h3>
+                {emergencyMeta && (
+                  <a
+                    href={`tel:${emergencyMeta.nationalPolice.split('/')[0].trim()}`}
+                    className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                  >
+                    ERSS {emergencyMeta.statePhone}
+                  </a>
+                )}
+              </div>
+              {emergencyMeta && (
+                <div className="mb-3 rounded-xl border border-rose-100 bg-rose-50/70 px-3 py-2 text-[11px] text-rose-900">
+                  <span className="font-bold">{emergencyMeta.unitName}:</span> Dial{' '}
+                  <a href="tel:112" className="font-bold underline">112</a> (Police/ERSS) ·{' '}
+                  <a href="tel:181" className="font-bold underline">181</a> /{' '}
+                  <a href="tel:1091" className="font-bold underline">1091</a> (Women Helpline) ·{' '}
+                  <a href="tel:7827170170" className="font-bold underline">7827170170</a> (NCW 24x7)
+                </div>
+              )}
               <div className="space-y-2.5">
-                {resources.slice(0, 5).map((r) => (
+                {resources.slice(0, 6).map((r) => (
                   <div key={r.id} className="flex items-start justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 p-3">
                     <div>
                       <p className="text-xs font-bold text-slate-900">{r.name}</p>
@@ -660,10 +708,10 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
                   <h2 className="font-display text-base font-bold text-slate-900">
                     Live Safety Map — {currentAddress}
                   </h2>
-                  <p className="text-[11px] text-slate-500">Click anywhere on the map or search above to update addresses & nearby safe zones</p>
+                  <p className="text-[11px] text-slate-500">Click anywhere on the map or search any place in India to update exact address, police desks & safe zones</p>
                 </div>
                 <span className="text-xs text-slate-500">
-                  {resources.length} safe zones · {responders.length} verified responders
+                  {resources.length} safe hubs · {responders.length} local responders
                 </span>
               </div>
               <SafetyMap
@@ -680,30 +728,59 @@ export default function WomanDashboard({ user, sseEvent, onOpenTracker }) {
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h3 className="mb-3 text-sm font-bold text-slate-900">Nearby Verified Volunteers & Support Teams</h3>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {responders.map((v) => (
-                  <div key={v.id} className="rounded-xl border border-slate-200 p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-slate-900">{v.name}</span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                          v.availability === 'available'
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-amber-100 text-amber-700'
-                        }`}
-                      >
-                        {v.availability}
-                      </span>
+              <h3 className="mb-3 text-sm font-bold text-slate-900">
+                Nearby Verified Volunteers & Support Teams ({currentCity})
+              </h3>
+              {responders.length > 0 ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {responders.map((v) => (
+                    <div key={v.id} className="rounded-xl border border-slate-200 p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-bold text-slate-900">{v.name}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            v.availability === 'available'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-amber-100 text-amber-700'
+                          }`}
+                        >
+                          {v.availability}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600">{v.organization} · {v.badgeNumber}</p>
+                      <p className="mt-1 text-[11px] text-slate-500">{v.skills}</p>
+                      <p className="mt-1.5 text-xs font-semibold text-indigo-700">
+                        {v.distanceKm ?? '?'} km away · ~{v.etaMinutes ?? '?'} min ETA
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-600">{v.organization} · {v.badgeNumber}</p>
-                    <p className="mt-1 text-[11px] text-slate-500">{v.skills}</p>
-                    <p className="mt-1.5 text-xs font-semibold text-indigo-700">
-                      {v.distanceKm ?? '?'} km away · ~{v.etaMinutes ?? '?'} min ETA
-                    </p>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-slate-700">
+                  <p className="font-semibold text-amber-900">
+                    0 community volunteers stationed within 60 km of {currentCity} yet — Pan-India 24x7 State ERSS & SOS Broadcast active.
+                  </p>
+                  <p>
+                    Triggering SOS immediately shares your exact GPS + live tracking link with your emergency contacts and alerts{' '}
+                    <span className="font-semibold">{emergencyMeta?.unitName || 'State 112 / 181 Women Helpline'}</span> ({emergencyMeta?.statePhone || '112 / 181'}).
+                  </p>
+                  {nearestRegional.length > 0 && (
+                    <div className="border-t border-amber-200 pt-2">
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase text-amber-800">
+                        Nearest Regional Escalation Teams
+                      </p>
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        {nearestRegional.map((v) => (
+                          <div key={v.id} className="rounded-lg bg-white p-2 border border-amber-100">
+                            <p className="font-bold text-slate-900">{v.name}</p>
+                            <p className="text-[11px] text-slate-600">{v.city} · {v.distanceKm} km</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
