@@ -364,6 +364,16 @@ const CURATED_LOCATIONS = [
     keywords: ['coimbatore', 'tamil nadu'],
   },
   {
+    label: 'Kanyakumari, Tamil Nadu, India',
+    shortLabel: 'Kanyakumari, Tamil Nadu',
+    city: 'Kanyakumari',
+    state: 'Tamil Nadu',
+    country: 'India',
+    lat: 8.0883,
+    lng: 77.5385,
+    keywords: ['kanyakumari', 'kanniyakumari', 'tamil nadu'],
+  },
+  {
     label: 'Kochi, Ernakulam, Kerala, India',
     shortLabel: 'Kochi, Kerala',
     city: 'Kochi',
@@ -596,6 +606,7 @@ function cleanAdminName(value = '') {
     .replace(/\s*\(M\.Corp\.?\)/gi, '')
     .replace(/\s*\(M\)/gi, '')
     .replace(/\s+Municipal Corporation$/i, '')
+    .replace(/\bBhubaneshwar\b/gi, 'Bhubaneswar')
     .trim();
 }
 
@@ -719,10 +730,17 @@ function mapArcGisCandidate(item) {
   const postcode = String(attrs.Postal || '').trim();
   const fullParts = [matchName, placeAddr, 'India'].filter(Boolean);
   const shortParts = [];
+  const pushShort = (piece) => {
+    const cleaned = String(piece || '').trim();
+    if (!cleaned) return;
+    const low = cleaned.toLowerCase();
+    const alreadyInPrev = shortParts.some(
+      (p) => p.toLowerCase() === low || p.toLowerCase().includes(low)
+    );
+    if (!alreadyInPrev) shortParts.push(cleaned);
+  };
   for (const part of [matchName, city, state, postcode]) {
-    if (part && !shortParts.some((x) => x.toLowerCase() === part.toLowerCase())) {
-      shortParts.push(part);
-    }
+    pushShort(part);
   }
   return {
     label: [...new Set(fullParts)].join(', ') || matchName,
@@ -773,6 +791,18 @@ async function searchViaNominatim(q, indiaOnly = true) {
 export async function searchLocations(query) {
   const q = String(query || '').trim();
   if (!q) return [];
+
+  // Allow pasting direct "lat, lng" coordinates from Google Maps / GPS
+  const coordMatch = q.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (coordMatch) {
+    const lat = Number(coordMatch[1]);
+    const lng = Number(coordMatch[2]);
+    if (isValidCoords(lat, lng)) {
+      const resolved = await reverseGeocode(lat, lng);
+      return resolved ? [{ ...resolved, country: 'India' }] : [];
+    }
+  }
+
   const lower = q.toLowerCase();
 
   const localMatches = CURATED_LOCATIONS.filter(
@@ -867,6 +897,14 @@ export async function searchLocations(query) {
     if (!dup) combined.push(clean);
   };
 
+  // When searching an exact major city name (not a specific college/street/PIN), prioritize verified metro/district capital first
+  const exactCityMatches = localMatches.filter(
+    (loc) =>
+      loc.city.toLowerCase() === lower ||
+      (['bbsr', 'bangalore', 'vizag', 'trivandrum', 'cochin', 'kanniyakumari', 'kanyakumari', 'gurugram', 'gurgaon', 'delhi'].includes(lower) &&
+        loc.shortLabel.toLowerCase().includes(lower.replace('kanniyakumari', 'kanyakumari').replace('bangalore', 'bengaluru').replace('bbsr', 'bhubaneswar')))
+  );
+  for (const item of exactCityMatches) pushUnique(item);
   for (const item of liveMatches) pushUnique(item);
   for (const local of localMatches) pushUnique(local);
 

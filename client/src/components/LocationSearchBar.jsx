@@ -25,6 +25,7 @@ export default function LocationSearchBar({
   const [searching, setSearching] = useState(false);
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);
+  const lastFetchedQueryRef = useRef('');
 
   useEffect(() => {
     const onDocClick = (e) => {
@@ -50,6 +51,7 @@ export default function LocationSearchBar({
       try {
         const res = await api.searchLocations(trimmed);
         if (!cancelled) {
+          lastFetchedQueryRef.current = trimmed;
           setResults(res.results || []);
           setOpen(true);
         }
@@ -76,7 +78,7 @@ export default function LocationSearchBar({
     e.preventDefault();
     const trimmed = query.trim();
     if (trimmed.length < 2) return;
-    if (results.length > 0) {
+    if (results.length > 0 && lastFetchedQueryRef.current === trimmed) {
       await pickSuggestion(results[0]);
       return;
     }
@@ -84,6 +86,7 @@ export default function LocationSearchBar({
     try {
       const res = await api.searchLocations(trimmed);
       const list = res.results || [];
+      lastFetchedQueryRef.current = trimmed;
       setResults(list);
       if (list.length > 0) {
         await pickSuggestion(list[0]);
@@ -119,7 +122,11 @@ export default function LocationSearchBar({
               type="text"
               value={query}
               onFocus={() => results.length > 0 && setOpen(true)}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                lastFetchedQueryRef.current = '';
+                setResults([]);
+              }}
               placeholder="Search any city, town, landmark, street, or PIN code in India (e.g., Hawa Mahal Jaipur, 751024, Kochi...)"
               className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-9 pr-8 text-sm text-slate-900 focus:border-rose-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-200"
             />
@@ -200,7 +207,7 @@ export default function LocationSearchBar({
         <div className="absolute left-4 right-4 top-16 z-50 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl">
           {results.length === 0 ? (
             <div className="px-4 py-3 text-xs text-slate-500">
-              No matching addresses found. Try entering a city or neighborhood name.
+              No matching addresses found. Try a city, landmark, college, street, PIN code, or "lat, lng" coordinates.
             </div>
           ) : (
             results.map((item, idx) => (
